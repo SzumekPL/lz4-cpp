@@ -39,13 +39,11 @@
 //     LZ4F_decompress only returns a hint above 0. Output over the limit is dstCapacity_tooSmall;
 //     LZ4F_decompress just stops.
 //  3. A moved-from object, and any object after an error or exception, gives parameter_null. C crashes on a NULL
-//     context and leaves a failed LZ4F_dctx "undefined" (lz4frame.h). The test never makes those calls.
+//     context (the test never does that), and a failed LZ4F_dctx says decompressionState_needsReset.
 //  4. Block errors become lz4::errc: -2 is dstCapacity_tooSmall, any other negative number is
 //     decompressionFailed (blockError below).
 //  5. Blocks over LZ4_MAX_INPUT_SIZE (compress) or INT_MAX (decompress) bytes are srcSize_tooLarge.
 //     In C such a length does not fit the int parameter and wraps.
-//  6. An empty span may have a NULL data(): Compressor::write never hands it to C, whose
-//     LZ4F_compressUpdate passes it on to memcpy (undefined behaviour even for 0 bytes).
 
 namespace {
 
@@ -97,7 +95,7 @@ Bytes textLike(std::size_t n, std::uint32_t seed)
 }
 
 // The wrapper's error is exactly the C code, in the lz4 category. message: C's text unless given.
-bool is(const lz4::Error& e, LZ4F_errorCodes raw, std::string_view message = {})
+bool is(const lz4::Error& e, LZ4F_ErrorEnum raw, std::string_view message = {})
 {
     return e.code == std::error_code(raw, lz4::category()) &&
            e.message == (message.empty() ? e.code.message() : std::string(message)) &&
@@ -148,13 +146,13 @@ void sameCompress(const Bytes& src, int level, bool contentChecksum)
 
 // What `lz4 -d` does, in raw C: frame after frame, with all the input and maxSize + 1 bytes of room.
 // LZ4F_OK_NoError (out holds the result), C's error, dstCapacity_tooSmall, or io_read if cut off.
-LZ4F_errorCodes cDecompressAll(const Bytes& src, std::size_t maxSize, Bytes& out)
+LZ4F_ErrorEnum cDecompressAll(const Bytes& src, std::size_t maxSize, Bytes& out)
 {
     LZ4F_dctx* d = nullptr;
     assert(!LZ4F_isError(LZ4F_createDecompressionContext(&d, LZ4F_VERSION)));
     out.assign(maxSize + 1, 0xEE);
     std::size_t in = 0, used = 0;
-    LZ4F_errorCodes result = LZ4F_OK_NoError;
+    LZ4F_ErrorEnum result = LZ4F_OK_NoError;
     do {
         std::size_t read = src.size() - in, written = out.size() - used;
         const std::size_t r = LZ4F_decompress(d, out.data() + used, &written, src.data() + in, &read, nullptr);
@@ -174,7 +172,7 @@ void sameDecompress(const Bytes& src, std::size_t maxSize)
 {
     ++compared;
     Bytes want;
-    const LZ4F_errorCodes raw = cDecompressAll(src, maxSize, want);
+    const LZ4F_ErrorEnum raw = cDecompressAll(src, maxSize, want);
     const auto ours = lz4::decompress(src, maxSize);
     if (raw != LZ4F_OK_NoError) {
         ++errors;
@@ -201,7 +199,7 @@ Bytes sameStreamCompress(LZ4F_cctx* raw, lz4::Compressor& ours, const Bytes& src
     };
     took(LZ4F_compressBegin(raw, buf.data(), buf.size(), &p));
     buf.resize(LZ4F_compressBound(std::min(inStep, src.size()), &p));
-    same(ours.write({}, b)); // an empty write only makes the header, here with a NULL data() (fix 6)
+    same(ours.write({}, b)); // an empty write only makes the header, here with a NULL data()
     int calls = 0;
     for (In rest(src); !rest.empty();) {
         const In piece = rest.first(std::min<std::size_t>(inStep, rest.size()));
@@ -223,7 +221,7 @@ Bytes sameStreamCompress(LZ4F_cctx* raw, lz4::Compressor& ours, const Bytes& src
 // Streaming decompression side by side: `src` in pieces of inStep bytes. C gets kRoom bytes of room again
 // and again until a piece is used up; the wrapper gets the piece once. Same bytes, same end-of-frame flag
 // and same error after every piece. Returns the last C code, OK if there was no error.
-LZ4F_errorCodes sameStreamDecompress(const Bytes& src, std::size_t inStep, Bytes& out)
+LZ4F_ErrorEnum sameStreamDecompress(const Bytes& src, std::size_t inStep, Bytes& out)
 {
     constexpr std::size_t kRoom = 5000;
     LZ4F_dctx* raw = nullptr;
@@ -232,7 +230,7 @@ LZ4F_errorCodes sameStreamDecompress(const Bytes& src, std::size_t inStep, Bytes
     assert(ours);
     Bytes a, buf(kRoom);
     bool done = false;
-    LZ4F_errorCodes result = LZ4F_OK_NoError;
+    LZ4F_ErrorEnum result = LZ4F_OK_NoError;
     for (In rest(src); !rest.empty() && result == LZ4F_OK_NoError;) {
         ++compared;
         const In piece = rest.first(std::min<std::size_t>(inStep, rest.size()));
@@ -257,6 +255,9 @@ LZ4F_errorCodes sameStreamDecompress(const Bytes& src, std::size_t inStep, Bytes
             assert(!o && is(o.error(), result));
             assert(out.size() == before && std::equal(out.begin(), out.end(), a.begin())); // as before the call
             assert(isDead(ours->write(piece, out).error()) && isDead(ours->write({}, out).error())); // fix 3
+            std::size_t read = piece.size(), written = kRoom;
+            assert(LZ4F_getErrorCode(LZ4F_decompress(raw, buf.data(), &written, piece.data(), &read, nullptr)) ==
+                   LZ4F_ERROR_decompressionState_needsReset);
         } else {
             assert(o && *o == done && out == a);
             assert(ours->write({}, out).value() == done && out == a); // an empty write changes nothing
@@ -267,7 +268,7 @@ LZ4F_errorCodes sameStreamDecompress(const Bytes& src, std::size_t inStep, Bytes
 }
 
 // Fix 4: what a negative LZ4_decompress_safe result becomes.
-LZ4F_errorCodes blockError(int raw) { return raw == -2 ? LZ4F_ERROR_dstCapacity_tooSmall : LZ4F_ERROR_decompressionFailed; }
+LZ4F_ErrorEnum blockError(int raw) { return raw == -2 ? LZ4F_ERROR_dstCapacity_tooSmall : LZ4F_ERROR_decompressionFailed; }
 
 int minusSeen[4] = {}; // how often C returned -1, -2, -3
 
@@ -695,7 +696,7 @@ int main()
     for (int code : {INT_MIN, -1, 0, static_cast<int>(LZ4F_ERROR_maxCode), INT_MAX})
         assert(std::error_code(code, lz4::category()).message() == "Unspecified error code");
     static_assert(static_cast<int>(lz4::errc::generic) == 1 &&
-                  static_cast<int>(lz4::errc::io_read) + 1 == LZ4F_ERROR_maxCode); // a new lz4 code must be added to errc
+                  static_cast<int>(lz4::errc::decompressionState_needsReset) + 1 == LZ4F_ERROR_maxCode); // a new lz4 code must be added to errc
     const lz4::Error e = lz4::decompress(bytes("not an lz4 frame at all"), 100).error();
     assert(e.code == lz4::errc::frameType_unknown && e.code != lz4::errc::io_read);
     assert(e.code.category().name() == std::string_view("lz4") && e.message == "ERROR_frameType_unknown");

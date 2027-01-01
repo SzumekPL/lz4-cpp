@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/C%2B%2B-17%20%7C%2023-0ea5e9?style=flat-square" alt="C++17 and C++23">
-  <img src="https://img.shields.io/badge/lz4-1.11.1-4ade80?style=flat-square" alt="lz4 1.11.1">
+  <img src="https://img.shields.io/badge/lz4-1.12.0-4ade80?style=flat-square" alt="lz4 1.12.0">
   <img src="https://img.shields.io/badge/wrapper-one%20header-0ea5e9?style=flat-square" alt="the wrapper is one header">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3fb950?style=flat-square" alt="MIT license"></a>
 </p>
@@ -22,13 +22,13 @@
 
 **The LZ4 you know, without the pain of C.**
 
-A small C++17/C++23 wrapper for [LZ4](https://github.com/lz4/lz4) 1.11.1 (liblz4), the C library that packs and unpacks data very fast, but does not pack it as small as others.
+A small C++17/C++23 wrapper for [LZ4](https://github.com/lz4/lz4) 1.12.0 (liblz4), the C library that packs and unpacks data very fast, but does not pack it as small as others.
 
 - **Easy:** one line to pack, one line to unpack.
 - **Safe:** `LZ4F_*` contexts free themselves, and a size limit protects you from zip bombs.
 - **Clear:** errors are values (`std::expected`), or exceptions with `lz4::orThrow`.
 - **Small:** one header, C++17 or C++23.
-- **Tested:** 205498 cases compared with the C library.
+- **Tested:** 204738 cases compared with the C library.
 
 <br clear="right">
 
@@ -174,22 +174,21 @@ A mistake ends with an error: `decompressBlock` rejects every frame, and `decomp
 | `parameter_null` | an object after a move or after an earlier error |
 | `allocation_failed` | lz4 did not get memory |
 
-The other codes are in `lz4::errc` to make it complete, but this API does not return them. `LZ4F_errorCodes` and `LZ4F_getErrorCode` are in the part of `lz4frame.h` that is only for static linking (they can change with a release of lz4). They are safe here, because the version is fixed and linked statically.
+The other codes are in `lz4::errc` to make it complete, but this API does not return them. `LZ4F_ErrorEnum` and `LZ4F_getErrorCode` are in the part of `lz4frame.h` that is only for static linking (they can change with a release of lz4). They are safe here, because the version is fixed and linked statically.
 
 ## 🔍 Differences from the C API
 
-The wrapper returns exactly the same as the C API. The test checks this mostly on bad data: in 205498 cases (64565 of them end with an error) it compares the error code with the code from C, and every byte of the result. It uses data cut in every place, every byte damaged, foreign data, many frames, "skippable" frames, garbage after a frame, a `maxSize` limit too small by one, and streams in parts of different length. The differences are there on purpose:
+The wrapper returns exactly the same as the C API. The test checks this mostly on bad data: in 204738 cases (64581 of them end with an error) it compares the error code with the code from C, and every byte of the result. It uses data cut in every place, every byte damaged, foreign data, many frames, "skippable" frames, garbage after a frame, a `maxSize` limit too small by one, and streams in parts of different length. The differences are there on purpose:
 
 <details>
-<summary><b>Show all 6 differences</b></summary>
+<summary><b>Show all 5 differences</b></summary>
 <br>
 
 1. **Many frames.** `LZ4F_decompress` stops after each frame, and `decompress` reads all of them, like `lz4 -d`. The test compares it with a loop over the frames on raw `LZ4F_decompress`.
 2. **Cut data and the limit.** `LZ4F_decompress` reports neither of them, it only returns a hint bigger than 0. `decompress` returns `io_read` (`lz4file.c` from lz4 uses this code for a cut file) or `dstCapacity_tooSmall`.
-3. **An object after an error or a move.** C crashes on a `NULL` context, and after an error it leaves the decompression context in an undefined state. The wrapper returns `parameter_null`.
+3. **An object after an error or a move.** C crashes on a `NULL` context, and after an error `LZ4F_decompress` returns `decompressionState_needsReset` until you reset the context. The wrapper returns `parameter_null` in both cases.
 4. **Errors of blocks.** The block API in C has no error codes, only 0 or a negative number. The wrapper changes −2 to `dstCapacity_tooSmall`, and any other negative number to `decompressionFailed`.
 5. **Blocks over the limit.** In C the length of type `int` wraps around. The wrapper returns `srcSize_tooLarge`.
-6. **An empty `lz4::span` with `data() == nullptr`** in `Compressor::write`. C passes it to `memcpy`, which is undefined behavior. The wrapper then gives a correct pointer.
 
 </details>
 
