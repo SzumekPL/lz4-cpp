@@ -6,7 +6,7 @@ include(FetchContent)
 # tool, no install rules (LZ4_BUNDLED_MODE in its CMakeLists.txt).
 FetchContent_Declare(lz4
     GIT_REPOSITORY https://github.com/lz4/lz4.git
-    GIT_TAG        v1.11.1 # .github/upstream-check.sh reads and bumps this line
+    GIT_TAG        v1.12.0 # .github/upstream-check.sh reads and bumps this line
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  build/cmake
 )

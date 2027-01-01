@@ -1,11 +1,11 @@
 #pragma once
-// C++17/C++23 RAII wrapper for LZ4 1.11.1. The frame format (.lz4 files): one-shot compress/decompress
+// C++17/C++23 RAII wrapper for LZ4 1.12.0. The frame format (.lz4 files): one-shot compress/decompress
 // and streaming Compressor/Decompressor. Raw blocks: compressBlock/decompressBlock. Errors carry the
 // library's LZ4F_ERROR_* code as std::error_code (lz4::errc).
 
-// The error codes (LZ4F_errorCodes), LZ4F_getErrorCode and LZ4F_getBlockSize are in the part of
-// lz4frame.h for static linking only: they may change in a new lz4 release and a DLL does not export
-// them. Safe here: CMake pins the release and links it statically.
+// The error codes (LZ4F_ErrorEnum) and LZ4F_getErrorCode are in the part of lz4frame.h for static
+// linking only: they may change in a new lz4 release and a DLL does not export them. Safe here:
+// CMake pins the release and links it statically.
 #ifndef LZ4F_STATIC_LINKING_ONLY
 #define LZ4F_STATIC_LINKING_ONLY
 #endif
@@ -54,6 +54,7 @@ enum class errc {
     parameter_null = LZ4F_ERROR_parameter_null,
     io_write = LZ4F_ERROR_io_write,
     io_read = LZ4F_ERROR_io_read,
+    decompressionState_needsReset = LZ4F_ERROR_decompressionState_needsReset,
 };
 
 } // namespace lz4
@@ -180,7 +181,7 @@ inline std::string_view asText(span<const std::uint8_t> bytes) noexcept
 
 namespace detail {
 
-inline unexpected<Error> fail(LZ4F_errorCodes e, const char* message = nullptr)
+inline unexpected<Error> fail(LZ4F_ErrorEnum e, const char* message = nullptr)
 {
     const std::error_code code(static_cast<int>(e), category());
     return unexpected<Error>(Error{code, message ? std::string(message) : code.message()});
@@ -248,9 +249,7 @@ public:
         const std::size_t block = LZ4F_getBlockSize(LZ4F_default), held = held_ + in.size();
         auto r = append(out, held < block ? 0 : LZ4F_compressBound(in.size(), &prefs_),
                         [in](LZ4F_cctx* c, void* dst, std::size_t room) {
-                            // never NULL: C passes even an empty input to memcpy
-                            const void* src = in.empty() ? static_cast<const void*>("") : in.data();
-                            return LZ4F_compressUpdate(c, dst, room, src, in.size(), nullptr);
+                            return LZ4F_compressUpdate(c, dst, room, in.data(), in.size(), nullptr);
                         });
         if (r)
             held_ = held % block;
